@@ -1,0 +1,11 @@
+*.apk
+*.keystore
+*.jks
+.env*
+android-build/
+GeoCapture-backup-*.json
+*.csv
+*.geojson
+*.kml
+*.kmz
+*.gpkg
