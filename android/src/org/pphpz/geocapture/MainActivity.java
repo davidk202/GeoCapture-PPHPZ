@@ -4,7 +4,10 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.net.Uri;
-import android.location.*;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.provider.Settings;
 import org.json.JSONObject;
 import android.os.*;
 import android.provider.MediaStore;
@@ -19,26 +22,38 @@ public final class MainActivity extends Activity {
  private static final String ORIGIN="https://appassets.androidplatform.net";
  private static final int LOCATION=11, PICK=12, TAKE=13, SAVE=14;
  private WebView web;
- private static final int NATIVE_LOCATION=21;
- private final Handler gpsHandler=new Handler(Looper.getMainLooper());
- private LocationManager locationManager;
- private LocationListener locationListener;
- private Runnable locationTimeout, networkFallback;
- private String locationRequest;
- private Location bestLocation;
- private boolean waitingPermission;
  private ValueCallback<Uri[]> fileResult;
  private GeolocationPermissions.Callback geoResult;
  private String geoOrigin;
  private Uri cameraUri;
  private File cameraFile;
  private byte[] pendingSave;
+ private static final int NATIVE_LOCATION=21;
+ private final Handler gpsHandler=new Handler(Looper.getMainLooper());
+ private LocationManager locationManager;
+ private LocationListener locationListener;
+ private Runnable locationTimeout,networkFallback;
+ private String locationRequest;
+ private Location bestLocation;
+ private boolean waitingPermission;
  @Override public void onCreate(Bundle state){
   super.onCreate(state);
-  web=new WebView(this);setContentView(web);
-  if(Build.VERSION.SDK_INT>=35){web.setOnApplyWindowInsetsListener((v,i)->{android.graphics.Insets bars=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return i;});}
+  web=new WebView(this);
+  FrameLayout root=new FrameLayout(this);root.setBackgroundColor(android.graphics.Color.rgb(18,59,74));
+  root.addView(web,new FrameLayout.LayoutParams(-1,-1));
+  if(Build.VERSION.SDK_INT>=30){
+   getWindow().setDecorFitsSystemWindows(false);
+   getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
+   getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
+   WindowInsetsController controller=getWindow().getInsetsController();
+   if(controller!=null)controller.setSystemBarsAppearance(0,WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+   root.setOnApplyWindowInsetsListener((v,i)->{android.graphics.Insets bars=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return WindowInsets.CONSUMED;});
+  }
+  setContentView(root);
+  root.post(()->root.requestApplyInsets());
   WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setGeolocationEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(true);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
   web.addJavascriptInterface(new Bridge(),"GeoNative");
+  GeolocationPermissions.getInstance().clear(ORIGIN);GeolocationPermissions.getInstance().clear(ORIGIN+"/");
   web.setWebViewClient(new WebViewClient(){
    @Override public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest req){
     Uri u=req.getUrl();
@@ -57,7 +72,7 @@ public final class MainActivity extends Activity {
   });
   web.setWebChromeClient(new WebChromeClient(){
    @Override public void onGeolocationPermissionsShowPrompt(String origin,GeolocationPermissions.Callback callback){
-    if(!ORIGIN.equals(origin)){callback.invoke(origin,false,false);return;}
+    if(!ORIGIN.equals(origin)&&!(ORIGIN+"/").equals(origin)){callback.invoke(origin,false,false);return;}
     if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED){callback.invoke(origin,true,false);return;}
     geoResult=callback;geoOrigin=origin;requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},LOCATION);
    }
@@ -68,62 +83,49 @@ public final class MainActivity extends Activity {
       cameraUri=Uri.parse("content://org.pphpz.geocapture.photos/"+cameraFile.getName());
       Intent i=new Intent(MediaStore.ACTION_IMAGE_CAPTURE);i.putExtra(MediaStore.EXTRA_OUTPUT,cameraUri);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);i.setClipData(ClipData.newRawUri("photo",cameraUri));startActivityForResult(i,TAKE);return true;
     }catch(Exception e){msg("Camera unavailable; choose an existing photo.");}}
-    try{Intent p=new Intent(Intent.ACTION_OPEN_DOCUMENT);p.setType("image/*");p.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(p,PICK);}catch(Exception e){fileResult.onReceiveValue(null);fileResult=null;msg("No image picker available");}return true;
+    try{Intent p=new Intent(Intent.ACTION_OPEN_DOCUMENT);String mime="*/*";String[] accept=params.getAcceptTypes();if(accept!=null&&accept.length>0){String first=accept[0];if(first!=null&&first.startsWith("image/"))mime="image/*";else if(first!=null&&(first.equals("application/json")||first.equals(".json")))mime="application/json";}p.setType(mime);p.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(p,PICK);}catch(Exception e){fileResult.onReceiveValue(null);fileResult=null;msg("No image picker available");}return true;
    }
   });
   web.loadUrl(ORIGIN+"/assets/index.html");
  }
- @Override public void onRequestPermissionsResult(int code,String[] p,int[] result){super.onRequestPermissionsResult(code,p,result);
-  if(code==NATIVE_LOCATION&&waitingPermission){
-   waitingPermission=false;
-   if(hasLocationPermission())startLocation();
-   else finishLocation(null,"Location permission denied. Allow precise location in Android Settings > Apps > GeoCapture PPHPZ > Permissions.");
-  }
-  if(code==LOCATION&&geoResult!=null){boolean allowed=checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;geoResult.invoke(geoOrigin,allowed,false);geoResult=null;}}
- private boolean hasLocationPermission(){
-  return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||
-    checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
- }
+ @Override public void onRequestPermissionsResult(int code,String[] p,int[] result){super.onRequestPermissionsResult(code,p,result);if(code==NATIVE_LOCATION&&waitingPermission){waitingPermission=false;if(hasLocationPermission())startLocation();else finishLocation(null,"Location permission denied. Allow precise location in Android Settings > Apps > GeoCapture > Permissions.");}if(code==LOCATION&&geoResult!=null){boolean allowed=checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;geoResult.invoke(geoOrigin,allowed,false);geoResult=null;}}
+ private boolean hasLocationPermission(){return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;}
  private void requestNativeLocation(String id){
-  if(id==null||id.length()>200)return;
+  if(id==null||!id.matches("[a-zA-Z0-9_-]{1,100}")||web.getUrl()==null||!web.getUrl().startsWith(ORIGIN+"/assets/"))return;
   if(locationRequest!=null)finishLocation(null,"Location request replaced by a new request.");
   locationRequest=id;
-  if(hasLocationPermission()){startLocation();return;}
-  waitingPermission=true;
-  try{requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},NATIVE_LOCATION);}
-  catch(Exception e){waitingPermission=false;finishLocation(null,"Location permission denied. Open App settings and allow location.");}
+  if(!hasLocationPermission()){waitingPermission=true;requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},NATIVE_LOCATION);return;}
+  startLocation();
  }
  private void startLocation(){
   if(locationRequest==null)return;
   if(!hasLocationPermission()){finishLocation(null,"Location permission denied. Open App settings and allow location.");return;}
   locationManager=(LocationManager)getSystemService(LOCATION_SERVICE);
   if(locationManager==null){finishLocation(null,"Location services are unavailable on this device.");return;}
+  boolean fine=checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;
   boolean gps=false,network=false;
-  try{gps=checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED&&locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER);}catch(Exception ignored){}
+  try{gps=fine&&locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER);}catch(Exception ignored){}
   try{network=locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER);}catch(Exception ignored){}
   if(!gps&&!network){finishLocation(null,"Turn on Android Location and enable precise location, then retry.");return;}
   final boolean preferGps=gps;
   bestLocation=null;
   locationListener=new LocationListener(){
-   @Override public void onLocationChanged(Location l){
-    if(locationRequest==null||l==null||!l.hasAccuracy()||l.getAccuracy()<0)return;
-    if(SystemClock.elapsedRealtimeNanos()-l.getElapsedRealtimeNanos()>30000000000L)return;
-    if(bestLocation==null||l.getAccuracy()<bestLocation.getAccuracy())bestLocation=l;
-    if(!preferGps||l.getAccuracy()<=25){finishLocation(bestLocation,null);return;}
-    if(networkFallback==null){
-     networkFallback=()->finishLocation(bestLocation,null);
-     gpsHandler.postDelayed(networkFallback,18000);
-    }
+   public void onLocationChanged(Location loc){
+    if(locationRequest==null||loc==null||!loc.hasAccuracy()||loc.getAccuracy()<0)return;
+    if(SystemClock.elapsedRealtimeNanos()-loc.getElapsedRealtimeNanos()>30_000_000_000L)return;
+    if(bestLocation==null||loc.getAccuracy()<bestLocation.getAccuracy())bestLocation=loc;
+    if(!preferGps||loc.getAccuracy()<=25f){finishLocation(bestLocation,null);return;}
+    if(networkFallback==null){networkFallback=()->{if(locationRequest!=null&&bestLocation!=null)finishLocation(bestLocation,null);};gpsHandler.postDelayed(networkFallback,18000);}
    }
-   @Override public void onProviderEnabled(String p){}
-   @Override public void onProviderDisabled(String p){}
-   @Override public void onStatusChanged(String p,int status,Bundle extras){}
+   public void onProviderEnabled(String provider){}
+   public void onProviderDisabled(String provider){}
+   @SuppressWarnings("deprecation") public void onStatusChanged(String provider,int status,Bundle extras){}
   };
-  int started=0;
-  if(gps)try{locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000,0,locationListener,Looper.getMainLooper());started++;}catch(Exception ignored){}
-  if(network)try{locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,1000,0,locationListener,Looper.getMainLooper());started++;}catch(Exception ignored){}
-  if(started==0){finishLocation(null,"Cannot start Android location services. Check permissions and retry.");return;}
-  locationTimeout=()->finishLocation(bestLocation,bestLocation==null?"No fresh location fix. Move outdoors with a clear view of the sky and retry.":null);
+  int subscribed=0;
+  try{if(gps){locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000L,0f,locationListener,Looper.getMainLooper());subscribed++;}}catch(Exception ignored){}
+  try{if(network){locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,1000L,0f,locationListener,Looper.getMainLooper());subscribed++;}}catch(Exception ignored){}
+  if(subscribed==0){finishLocation(null,"Cannot start Android location services. Check permissions and retry.");return;}
+  locationTimeout=()->{if(locationRequest!=null)finishLocation(bestLocation,bestLocation==null?"No fresh location fix. Move outdoors with a clear view of the sky and retry.":null);};
   gpsHandler.postDelayed(locationTimeout,35000);
  }
  private void clearLocation(){
@@ -132,19 +134,12 @@ public final class MainActivity extends Activity {
   if(locationManager!=null&&locationListener!=null)try{locationManager.removeUpdates(locationListener);}catch(Exception ignored){}
   locationListener=null;locationTimeout=null;networkFallback=null;bestLocation=null;
  }
- private void finishLocation(Location l,String error){
-  String id=locationRequest;locationRequest=null;waitingPermission=false;clearLocation();
-  if(id==null)return;
-  try{
-   JSONObject data=new JSONObject();
-   if(l==null||error!=null)data.put("error",error==null?"Location unavailable":error);
-   else{
-    data.put("latitude",l.getLatitude());data.put("longitude",l.getLongitude());
-    data.put("accuracy",(double)l.getAccuracy());
-    data.put("altitude",l.hasAltitude()?Double.valueOf(l.getAltitude()):JSONObject.NULL);
-    data.put("provider",l.getProvider());
-   }
-   web.evaluateJavascript("window.GeoNativeLocationResult && window.GeoNativeLocationResult("+JSONObject.quote(id)+","+data.toString()+");",null);
+ private void finishLocation(Location loc,String error){
+  String id=locationRequest;locationRequest=null;clearLocation();
+  if(id==null||web==null)return;
+  try{JSONObject payload=new JSONObject();if(loc==null)payload.put("error",error!=null?error:"Location unavailable");
+   else{payload.put("latitude",loc.getLatitude());payload.put("longitude",loc.getLongitude());payload.put("accuracy",loc.getAccuracy());payload.put("altitude",loc.hasAltitude()?Double.valueOf(loc.getAltitude()):JSONObject.NULL);payload.put("provider",loc.getProvider());}
+   web.evaluateJavascript("window.GeoNativeLocationResult && window.GeoNativeLocationResult("+JSONObject.quote(id)+","+payload.toString()+")",null);
   }catch(Exception ignored){}
  }
  @Override protected void onDestroy(){clearLocation();locationRequest=null;super.onDestroy();}
@@ -156,6 +151,7 @@ public final class MainActivity extends Activity {
  private void save(String name,byte[] data,String mime){runOnUiThread(()->{if(pendingSave!=null){msg("Complete the current download first");return;}pendingSave=data;try{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType(mime.split(";")[0]);i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,name);startActivityForResult(i,SAVE);}catch(Exception e){pendingSave=null;msg("File save unavailable");}});}
  private final class Bridge{
   @JavascriptInterface public void getLocation(String id){runOnUiThread(()->requestNativeLocation(id));}
+  @JavascriptInterface public void openLocationSettings(){runOnUiThread(()->startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()))));}
   @JavascriptInterface public void saveText(String name,String data,String mime){if(name.length()<200)save(name,data.getBytes(StandardCharsets.UTF_8),mime);}
   @JavascriptInterface public void savePhoto(String name,String uri){try{if(uri.startsWith("data:image/jpeg;base64,"))save(name,android.util.Base64.decode(uri.substring(uri.indexOf(',')+1),android.util.Base64.DEFAULT),"image/jpeg");}catch(Exception e){runOnUiThread(()->msg("Could not save photo"));}}
  }

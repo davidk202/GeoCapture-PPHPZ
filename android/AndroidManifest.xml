@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.pphpz.geocapture" android:versionCode="4" android:versionName="2.2-inventory">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.pphpz.geocapture" android:versionCode="10" android:versionName="3.3-pilot">
   <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35"/>
   <uses-permission android:name="android.permission.INTERNET"/>
   <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
@@ -6,8 +6,8 @@
   <uses-feature android:name="android.hardware.camera" android:required="false"/>
   <uses-feature android:name="android.hardware.location.gps" android:required="false"/>
   <queries><intent><action android:name="android.media.action.IMAGE_CAPTURE"/></intent></queries>
-  <application android:label="GeoCapture PPHPZ" android:icon="@drawable/app_icon" android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false">
-    <activity android:name=".MainActivity" android:exported="true" android:configChanges="keyboardHidden|orientation|screenSize">
+  <application android:label="GeoCapture" android:icon="@drawable/app_icon" android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false">
+    <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize" android:configChanges="keyboardHidden|orientation|screenSize">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
     <provider android:name=".PhotoProvider" android:authorities="org.pphpz.geocapture.photos" android:exported="false" android:grantUriPermissions="true"/>
